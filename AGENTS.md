@@ -30,11 +30,11 @@ or complete native-tab replacement.
    discovering actual tables without fixed version/RVA selection
    or symbol downloads. Versioned maps are offline test oracles only. Confirm
    destination GUID/PIDL and bounded file-selection/focus restoration before
-   deleting the revalidated source GUID, never a whole source frame. Input tokens
-   span capture/add through removal/restoration; ordinary hover is not cancellation.
-   Acknowledged loading resumes the same created GUID with preserved restore
-   progress on later passes, never another add. A peer input-change event protects
-   the final source-removal decision; changed state preserves the source. Reveal a
+   deleting the revalidated source GUID, never a whole source frame. Input alone
+   does not cancel aggregation. Acknowledged loading or input invalidation resumes
+   validation of the same created GUID with preserved restore progress, never
+   another add. A peer input-change event protects the final source-removal
+   decision; changed tab or folder state preserves the source. Reveal a
    destination and focus its file view only after confirmed native transfer,
    restoring minimized frames without changing normal/maximized placement. Native
    groups remain native on exit; uncertain transfers are quarantined without

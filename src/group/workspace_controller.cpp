@@ -234,7 +234,7 @@ bool WorkspaceController::RefreshNative(const std::map<NativeWindow, WindowCandi
         entries_.emplace(item.first, Entry{std::move(client), L""});
     }
     if (native_pending_) {
-        ContinueNativeTransfer(locations);
+        ContinueNativeTransfer(locations, GetTickCount64());
         return true;
     }
     if (!entries_.count(main_)) {
@@ -260,12 +260,11 @@ bool WorkspaceController::RefreshNative(const std::map<NativeWindow, WindowCandi
         GUID active{};
         OwnedPidl folder;
         FolderSelection selection;
-        std::uint64_t source_input = 0;
-        const bool captured = source.CaptureNative(tabs, active, folder, selection, source_input);
+        const bool captured = source.CaptureNative(tabs, active, folder, selection);
         if (!current()) return true;
         if (!captured) continue;
         // COM may pump messages. Check both identities/scope immediately before
-        // mutation; final source deletion also rechecks selection and input epoch.
+        // mutation; final source deletion independently rechecks current state.
         const auto source_identity = probe_.Inspect(source_window);
         const auto destination_identity = probe_.Inspect(reinterpret_cast<HWND>(main_));
         if (!current()) return true;
@@ -288,11 +287,11 @@ bool WorkspaceController::RefreshNative(const std::map<NativeWindow, WindowCandi
             pending->source = source.window(); pending->destination = destination.window();
             pending->source_tab = active; pending->created = created;
             pending->folder = std::move(folder); pending->selection = std::move(selection);
-            pending->source_input = source_input; pending->destination_input = destination_input;
+            pending->destination_input = destination_input;
+            pending->deadline = GetTickCount64() + kNativeContinuationMs;
             native_pending_ = std::move(pending);
-            // The restore poll must run before a final folder confirmation:
-            // initial navigation is allowed to finish on subsequent passes.
-            ContinueNativeTransfer(transfer_locations);
+            // The pre-add folder snapshot cannot describe the new tab. Resume
+            // with fresh scope coverage on the next scheduled pass.
         }
         // One source-tab transfer per reconciliation bounds work and lets native
         // lifecycle settle before handling another tab in a multi-tab source frame.
@@ -301,24 +300,25 @@ bool WorkspaceController::RefreshNative(const std::map<NativeWindow, WindowCandi
     return true;
 }
 
-void WorkspaceController::ContinueNativeTransfer(const FolderLocations& locations)
+void WorkspaceController::ContinueNativeTransfer(const FolderLocations& locations, ULONGLONG now)
 {
     const auto pending = native_pending_;
     if (!pending) return;
     const auto source_key = pending->source.window.handle;
     const auto destination_key = pending->destination.window.handle;
-    const auto source = entries_.find(source_key), destination = entries_.find(destination_key);
     const auto abort = [&] {
         if (native_pending_ != pending) return;
         quarantined_[source_key] = pending->source.window;
         native_pending_.reset();
     };
+    // Incomplete scope or readiness may never settle (e.g. a partial selection
+    // write). Retire only this transfer, without replaying its acknowledged add.
+    if (now >= pending->deadline) { abort(); return; }
+    const auto source = entries_.find(source_key), destination = entries_.find(destination_key);
     if (source == entries_.end() || destination == entries_.end() ||
         source->second.client->window() != pending->source ||
         destination->second.client->window() != pending->destination) { abort(); return; }
     const auto main = destination->second.client, incoming = source->second.client;
-    // Observe cancellation even when a loading Shell view lacks metadata.
-    if (!main->native_input_unchanged() || !incoming->native_input_unchanged()) { abort(); return; }
     if (!InNativeScope(reinterpret_cast<HWND>(source_key), locations) ||
         !InNativeScope(reinterpret_cast<HWND>(destination_key), locations)) return;
     const auto current = [&] {
@@ -346,10 +346,14 @@ void WorkspaceController::ContinueNativeTransfer(const FolderLocations& location
     OwnedPidl folder;
     const bool confirmed = main->ReadNative(tabs, selected, folder);
     if (!current()) return;
-    if (!confirmed || !InlineIsEqualGUID(selected, pending->created) ||
+    if (!confirmed) {
+        if (!main->native_waiting()) abort();
+        return;
+    }
+    if (!InlineIsEqualGUID(selected, pending->created) ||
         !ILIsEqual(folder.get(), pending->folder.get())) { abort(); return; }
-    const bool removed = incoming->RemoveNative(pending->source_tab, pending->folder.get(), pending->selection,
-        pending->source_input, *main);
+    if (GetTickCount64() >= pending->deadline) { abort(); return; }
+    const bool removed = incoming->RemoveNative(pending->source_tab, pending->folder.get(), pending->selection, *main);
     if (!current()) return;
     if (!removed) {
         if (!incoming->native_waiting()) abort();

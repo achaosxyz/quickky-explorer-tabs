@@ -9,13 +9,15 @@
 namespace quickky {
 
 constexpr ULONG_PTR kGuardProtocol = 0x514b4750;
-constexpr std::uint32_t kGuardVersion = 10;
+constexpr std::uint32_t kGuardVersion = 11;
 constexpr std::uint32_t kNativeRestoreFolderReady = 1;
 constexpr std::uint32_t kNativeRestoreWriteConsumed = 2;
+constexpr std::uint32_t kNativeRestoreConfirmed = 4;
 inline bool IsNativeRestoreProgress(std::uint32_t value)
 {
     return value == 0 || value == kNativeRestoreFolderReady ||
-        value == (kNativeRestoreFolderReady | kNativeRestoreWriteConsumed);
+        value == (kNativeRestoreFolderReady | kNativeRestoreWriteConsumed) ||
+        value == (kNativeRestoreFolderReady | kNativeRestoreWriteConsumed | kNativeRestoreConfirmed);
 }
 constexpr unsigned kMaxWorkspaceTabs = 32;
 constexpr unsigned kMaxNativeTabs = 128;
@@ -78,7 +80,7 @@ struct NativeExchange {
     volatile LONG state = 0; // 0: ready, 1: running, 2: completed
     std::uint32_t version = kGuardVersion;
     std::uint64_t request = 0;
-    std::uint64_t input_epoch = 0; // Lease-bound source-capture / destination-add token.
+    std::uint64_t input_epoch = 0; // Destination-add generation echoed by NativeRestore.
     HRESULT result = E_PENDING;
     std::uint32_t count = 0; // Snapshot tab count, or NativeRestore progress flags.
     GUID active{};

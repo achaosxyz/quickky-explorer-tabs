@@ -61,8 +61,8 @@ int wmain(int argc, wchar_t** argv)
     GUID active{};
     quickky::OwnedPidl folder;
     quickky::FolderSelection selection;
-    std::uint64_t source_input = 0, destination_input = 0;
-    ok = incoming.CaptureNative(tabs, active, folder, selection, source_input);
+    std::uint64_t destination_input = 0;
+    ok = incoming.CaptureNative(tabs, active, folder, selection);
     std::cout << "source.snapshot=" << ok << " count=" << tabs.size() << " result=0x" << std::hex
         << static_cast<unsigned long>(incoming.last_native_result()) << std::dec << std::endl;
     if (!ok || !(probe.Inspect(destination) == destination_id) || !(probe.Inspect(source) == source_id) ||
@@ -75,22 +75,26 @@ int wmain(int argc, wchar_t** argv)
     std::uint32_t progress = 0;
     const auto deadline = GetTickCount64() + 20000;
     unsigned polls = 0;
+    bool restored = false;
     do {
         ++polls;
-        ok = main.RestoreNative(created, folder.get(), selection, destination_input, progress);
-        if (ok || !main.native_waiting()) break;
+        restored = main.RestoreNative(created, folder.get(), selection, destination_input, progress);
+        ok = false;
+        if (restored) {
+            GUID selected{};
+            quickky::OwnedPidl received;
+            if (main.ReadNative(tabs, selected, received)) {
+                const bool confirmed = InlineIsEqualGUID(created, selected) && ILIsEqual(folder.get(), received.get());
+                std::cout << "destination.confirm=" << confirmed << std::endl;
+                if (!confirmed) return 1;
+                ok = incoming.RemoveNative(active, folder.get(), selection, main);
+                if (ok || !incoming.native_waiting()) break;
+            } else if (!main.native_waiting()) return 1;
+        } else if (!main.native_waiting()) break;
         Sleep(100); // Manual diagnostic only; production uses controller timers.
     } while (GetTickCount64() < deadline);
-    std::cout << "destination.selection=" << ok << " polls=" << polls << " native=0x" << std::hex <<
+    std::cout << "destination.selection=" << restored << " polls=" << polls << " native=0x" << std::hex <<
         static_cast<unsigned long>(main.last_native_result()) << std::dec << std::endl;
-    if (!ok) return 1;
-    GUID selected{};
-    quickky::OwnedPidl received;
-    ok = main.ReadNative(tabs, selected, received) && InlineIsEqualGUID(created, selected) &&
-        ILIsEqual(folder.get(), received.get());
-    std::cout << "destination.confirm=" << ok << std::endl;
-    if (!ok) return 1;
-    ok = incoming.RemoveNative(active, folder.get(), selection, source_input, main);
     std::cout << "source.remove=" << ok << " native=0x" << std::hex <<
         static_cast<unsigned long>(incoming.last_native_result()) << std::dec << std::endl;
     return ok ? 0 : 1;

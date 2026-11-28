@@ -72,19 +72,21 @@ private:
         WorkspacePublicationState publication;
     };
     struct Input { WindowIdentity source; TabInput action; TabId tab; OwnedPidl folder; };
-    // One acknowledged add, continued without rebasing its identities or input
-    // tokens. Restore progress survives polls; the created GUID is never added twice.
+    // One acknowledged add. Later passes revalidate the same identities and
+    // created GUID, retaining restore progress and the original add generation.
+    static constexpr ULONGLONG kNativeContinuationMs = 8000;
     struct NativeTransfer {
         WindowIdentity source, destination;
         GUID source_tab{}, created{};
         OwnedPidl folder;
         FolderSelection selection;
-        std::uint64_t source_input = 0, destination_input = 0;
+        std::uint64_t destination_input = 0;
         std::uint32_t restore_progress = 0;
+        ULONGLONG deadline = 0;
     };
     bool Publish();
     bool RefreshNative(const std::map<NativeWindow, WindowCandidate>& visible);
-    void ContinueNativeTransfer(const FolderLocations& locations);
+    void ContinueNativeTransfer(const FolderLocations& locations, ULONGLONG now);
     std::vector<HWND> FolderRoots(const std::map<NativeWindow, WindowCandidate>& visible) const;
     std::map<NativeWindow, WindowIdentity> SnapshotAttachments() const;
     void ReconcileEntries(const FolderLocations& locations,

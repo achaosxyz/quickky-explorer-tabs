@@ -160,7 +160,7 @@ HRESULT NativeFrame::CaptureSelection(std::vector<GUID>& tabs, GUID& active,
 
 HRESULT NativeFrame::RestoreSelection(const GUID& tab, PCIDLIST_ABSOLUTE folder,
     const FolderSelection& selection, bool& applied, bool& folder_ready,
-    const std::function<bool()>& unchanged)
+    const std::function<bool()>& unchanged, SelectionRestoreMode mode)
 {
     Microsoft::WRL::ComPtr<IFolderView> view;
     bool waiting_for_folder = false;
@@ -188,7 +188,7 @@ HRESULT NativeFrame::RestoreSelection(const GUID& tab, PCIDLIST_ABSOLUTE folder,
     if (!matches()) return waiting_for_folder ? E_PENDING : E_ABORT;
     const auto resolved = ActiveView(&view);
     if (FAILED(resolved)) return resolved;
-    return quickky::RestoreSelection(view.Get(), folder, selection, applied, matches);
+    return quickky::RestoreSelection(view.Get(), folder, selection, applied, matches, mode);
 }
 
 HRESULT NativeFrame::AddOriginal(PCIDLIST_ABSOLUTE folder, int entry, GUID* created)
@@ -226,28 +226,36 @@ HRESULT NativeFrame::Add(PCIDLIST_ABSOLUTE folder, GUID& created)
 }
 
 HRESULT NativeFrame::Remove(const GUID& tab, PCIDLIST_ABSOLUTE expected_folder,
-    const FolderSelection& expected_selection, const std::function<bool()>& unchanged,
+    const FolderSelection& expected_selection, const std::function<HRESULT()>& fence,
     const std::function<void()>& delegate_foreground)
 {
-    if (!unchanged || !delegate_foreground || !unchanged()) return E_ABORT;
+    if (!fence || !delegate_foreground) return E_ABORT;
+    auto ready = fence();
+    if (ready != S_OK) return ready;
     std::vector<GUID> captured;
     GUID selected{};
     FolderLocation location;
     FolderSelection current;
     const auto result_capture = CaptureSelection(captured, selected, location, current);
+    ready = fence();
+    if (ready != S_OK) return ready;
     if (result_capture != S_OK) return result_capture;
     if (!InlineIsEqualGUID(tab, selected) || !expected_folder ||
         !ILIsEqual(location.pidl.get(), expected_folder) ||
-        !SameSelection(expected_selection, current) || !unchanged()) return E_ABORT;
+        !SameSelection(expected_selection, current)) return E_ABORT;
     // Capture already confirmed the folder/view through COM. Final active-tab
     // validation and foreground permission delegation are non-pumping: no public
     // view call may revoke the handoff before the irreversible native call.
     std::vector<GUID> tabs;
     GUID active{};
     if (!ReadTabs(tabs, active) || !InlineIsEqualGUID(tab, active) ||
-        !available_ || !available_() || !unchanged()) return E_ABORT;
+        !available_ || !available_()) return E_ABORT;
+    ready = fence();
+    if (ready != S_OK) return ready;
     delegate_foreground();
-    if (!Valid() || !available_ || !available_() || !unchanged()) return E_ABORT;
+    if (!Valid() || !available_ || !available_()) return E_ABORT;
+    ready = fence();
+    if (ready != S_OK) return ready;
     using Function = HRESULT (STDMETHODCALLTYPE*)(void*, GUID);
     const auto result = reinterpret_cast<Function>(original_[4])(actions_, tab);
     // A pending response is retryable only before invoking native removal.

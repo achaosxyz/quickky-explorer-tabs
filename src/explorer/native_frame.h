@@ -23,12 +23,13 @@ public:
         FolderLocation& folder, FolderSelection& selection);
     HRESULT RestoreSelection(const GUID& tab, PCIDLIST_ABSOLUTE folder,
         const FolderSelection& selection, bool& applied, bool& folder_ready,
-        const std::function<bool()>& unchanged);
+        const std::function<bool()>& unchanged, SelectionRestoreMode mode = SelectionRestoreMode::Apply);
     HRESULT Add(PCIDLIST_ABSOLUTE folder, GUID& created);
     // The bound source hook delegates foreground permission only after final
-    // COM validation. The callback must not pump messages or activate windows.
+    // COM validation. Neither callback may pump or activate windows. The fence
+    // can return E_PENDING only before invoking native removal.
     HRESULT Remove(const GUID& tab, PCIDLIST_ABSOLUTE expected_folder,
-        const FolderSelection& expected_selection, const std::function<bool()>& unchanged,
+        const FolderSelection& expected_selection, const std::function<HRESULT()>& fence,
         const std::function<void()>& delegate_foreground);
     // Post-transfer activation/file-view focus in every window state. It never
     // adds, removes or retries a tab, and cannot override later destination input.

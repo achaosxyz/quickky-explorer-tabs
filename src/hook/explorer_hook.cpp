@@ -59,7 +59,6 @@ struct Attachment {
     bool selection_applied = false;
     bool selection_folder_ready = false;
     std::uint64_t input_epoch = 0;
-    std::uint64_t native_input_epoch = 0;
     quickky::SelectionStability selection_stability;
     std::optional<quickky::FolderSelection> selection_sample;
     quickky::OwnedPidl sample_folder;
@@ -281,7 +280,6 @@ LRESULT QueueNativeCommand(const quickky::GuardRequest& request)
     lifetime->sequence = lifetime->pending->request;
     lifetime->pending_command = request.command;
     lifetime->native_started = GetTickCount64();
-    lifetime->native_input_epoch = lifetime->pending->input_epoch;
     lifetime->selection_applied = false;
     lifetime->selection_folder_ready = false;
     lifetime->selection_stability = {};
@@ -330,7 +328,6 @@ HRESULT CaptureNativeSelection(const std::shared_ptr<Attachment>& lifetime)
     packet.count = static_cast<std::uint32_t>(tabs.size());
     std::copy(tabs.begin(), tabs.end(), packet.tabs);
     packet.active = active;
-    packet.input_epoch = input_epoch;
     packet.folder_bytes = bytes;
     std::memcpy(packet.folder, folder.pidl.get(), bytes);
     return S_OK;
@@ -355,18 +352,26 @@ void ExecuteNativeCommand()
     } else if (command == quickky::GuardCommand::NativeCapture) {
         packet.result = CaptureNativeSelection(lifetime);
     } else if (command == quickky::GuardCommand::NativeSnapshot) {
+        const auto fence = [&] {
+            if (attachment != lifetime || !ControllerAvailable()) return E_ABORT;
+            return quickky::NativeInputFenceStatus(lifetime->input_changed.get());
+        };
         std::vector<GUID> tabs;
         GUID active{};
         quickky::FolderLocation location;
-        if (lifetime->native->Snapshot(tabs, active, location) && attachment == lifetime && ControllerAvailable()) {
-            const auto size = ILGetSize(location.pidl.get());
-            if (size && size <= sizeof(packet.folder) && tabs.size() <= quickky::kMaxNativeTabs) {
-                packet.count = static_cast<std::uint32_t>(tabs.size());
-                std::copy(tabs.begin(), tabs.end(), packet.tabs);
-                packet.active = active;
-                packet.folder_bytes = size;
-                std::memcpy(packet.folder, location.pidl.get(), size);
-                packet.result = S_OK;
+        packet.result = fence();
+        if (packet.result == S_OK) {
+            const bool sampled = lifetime->native->Snapshot(tabs, active, location);
+            packet.result = fence();
+            if (packet.result == S_OK) {
+                const auto size = sampled ? ILGetSize(location.pidl.get()) : 0;
+                if (size && size <= sizeof(packet.folder) && tabs.size() <= quickky::kMaxNativeTabs) {
+                    packet.count = static_cast<std::uint32_t>(tabs.size());
+                    std::copy(tabs.begin(), tabs.end(), packet.tabs);
+                    packet.active = active;
+                    packet.folder_bytes = size;
+                    std::memcpy(packet.folder, location.pidl.get(), size);
+                } else packet.result = E_ABORT;
             }
         }
     } else if (command == quickky::GuardCommand::NativeReveal && attachment == lifetime && ControllerAvailable()) {
@@ -376,8 +381,8 @@ void ExecuteNativeCommand()
         });
     } else if (folder && attachment == lifetime && ControllerAvailable()) {
         if (command == quickky::GuardCommand::NativeAdd) {
-            // Guard the entire add-to-restore gap, not only the restore callback.
-            if (lifetime->input_changed && ResetEvent(lifetime->input_changed.get())) {
+            // Only successful restore validation may grant a removal fence.
+            if (lifetime->input_changed && SetEvent(lifetime->input_changed.get())) {
                 packet.input_epoch = lifetime->input_epoch;
                 packet.result = lifetime->native->Add(folder.get(), packet.created);
             }
@@ -385,6 +390,8 @@ void ExecuteNativeCommand()
             quickky::FolderSelection selection;
             ProcessHandle peer_input(OpenEventW(SYNCHRONIZE, FALSE,
                 quickky::NativeInputEventName(packet.destination_nonce).c_str()), CloseHandle);
+            ProcessHandle peer_lease(OpenEventW(SYNCHRONIZE, FALSE,
+                quickky::LeaseEventName(packet.destination_nonce).c_str()), CloseHandle);
             ProcessHandle peer_process(packet.destination_pid ? OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, packet.destination_pid) : nullptr, CloseHandle);
             FILETIME created{}, exited{}, kernel{}, user{};
@@ -392,17 +399,17 @@ void ExecuteNativeCommand()
                 GetProcessTimes(peer_process.get(), &created, &exited, &kernel, &user) &&
                 ((static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime) ==
                     packet.destination_started_at;
-            if (peer_matches && peer_input &&
-                lifetime->input_epoch == lifetime->native_input_epoch && ControllerAvailable() &&
-                WaitForSingleObject(peer_process.get(), 0) == WAIT_TIMEOUT &&
-                WaitForSingleObject(peer_input.get(), 0) == WAIT_TIMEOUT &&
+            if (peer_matches && peer_input && peer_lease &&
                 quickky::DecodeSelection(packet.selection, packet.selection_bytes, selection)) {
+                const auto input_epoch = lifetime->input_epoch;
                 packet.result = lifetime->native->Remove(packet.active, folder.get(), selection,
-                    [lifetime, peer = peer_input.get(), process = peer_process.get()] {
-                    return attachment == lifetime && ControllerAvailable() &&
-                        lifetime->input_epoch == lifetime->native_input_epoch &&
-                        WaitForSingleObject(process, 0) == WAIT_TIMEOUT &&
-                        WaitForSingleObject(peer, 0) == WAIT_TIMEOUT;
+                    [&] {
+                        if (attachment != lifetime || !ControllerAvailable() ||
+                            WaitForSingleObject(peer_process.get(), 0) != WAIT_TIMEOUT ||
+                            WaitForSingleObject(peer_lease.get(), 0) != WAIT_TIMEOUT) return E_ABORT;
+                        const auto peer = quickky::NativeInputFenceStatus(peer_input.get());
+                        if (peer != S_OK) return peer;
+                        return lifetime->input_epoch == input_epoch ? S_OK : E_PENDING;
                 }, [pid = packet.destination_pid] {
                     // Grant from the source process at the final non-pumping
                     // boundary: closing its last window can return activation
@@ -413,26 +420,37 @@ void ExecuteNativeCommand()
             }
         } else if (command == quickky::GuardCommand::NativeRestore) {
             quickky::FolderSelection selection;
-            if (quickky::IsNativeRestoreProgress(packet.count) &&
+            if (lifetime->input_changed && quickky::IsNativeRestoreProgress(packet.count) &&
+                SetEvent(lifetime->input_changed.get()) &&
                 quickky::DecodeSelection(packet.selection, packet.selection_bytes, selection)) {
                 lifetime->selection_folder_ready = (packet.count & quickky::kNativeRestoreFolderReady) != 0;
                 lifetime->selection_applied = (packet.count & quickky::kNativeRestoreWriteConsumed) != 0;
+                bool confirmed = (packet.count & quickky::kNativeRestoreConfirmed) != 0;
+                const auto input_epoch = lifetime->input_epoch;
+                const auto mode = confirmed ? quickky::SelectionRestoreMode::VerifyConfirmed :
+                    input_epoch != packet.input_epoch ? quickky::SelectionRestoreMode::PreserveExisting :
+                    quickky::SelectionRestoreMode::Apply;
                 packet.result = lifetime->native->RestoreSelection(packet.active, folder.get(), selection,
-                    lifetime->selection_applied, lifetime->selection_folder_ready, [lifetime] {
+                    lifetime->selection_applied, lifetime->selection_folder_ready, [&] {
                         return attachment == lifetime && ControllerAvailable() &&
-                            lifetime->input_epoch == lifetime->native_input_epoch;
-                    });
-                // A successful no-write confirmation also consumes the write:
-                // later polls may verify it, but must not overwrite a change.
-                if (packet.result == S_OK) lifetime->selection_applied = true;
+                            lifetime->input_epoch == input_epoch;
+                    }, mode);
+                if (attachment != lifetime || !ControllerAvailable()) packet.result = E_ABORT;
+                else if (lifetime->input_epoch != input_epoch &&
+                    (packet.result == S_OK || packet.result == E_ABORT)) packet.result = E_PENDING;
+                else if (packet.result == S_OK) {
+                    // Later polls can verify successful compensation, never
+                    // rewrite it. Arm the fence only with a current validation.
+                    lifetime->selection_applied = true;
+                    if (!ResetEvent(lifetime->input_changed.get()) || !ControllerAvailable()) packet.result = E_ABORT;
+                    else confirmed = true;
+                }
                 packet.count = (lifetime->selection_folder_ready ? quickky::kNativeRestoreFolderReady : 0) |
-                    (lifetime->selection_applied ? quickky::kNativeRestoreWriteConsumed : 0);
+                    (lifetime->selection_applied ? quickky::kNativeRestoreWriteConsumed : 0) |
+                    (confirmed ? quickky::kNativeRestoreConfirmed : 0);
             }
         }
     }
-    if (command == quickky::GuardCommand::NativeCapture && packet.result == S_OK &&
-        (attachment != lifetime || !ControllerAvailable() || !lifetime->input_changed ||
-         !ResetEvent(lifetime->input_changed.get()))) packet.result = E_ABORT;
     if (packet.result == E_PENDING &&
         command == quickky::GuardCommand::NativeCapture &&
         attachment == lifetime && ControllerAvailable()) {

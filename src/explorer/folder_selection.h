@@ -28,8 +28,10 @@ bool DecodeSelection(const void* bytes, std::size_t length, FolderSelection& sel
 HRESULT ReadSelection(IFolderView* view, PCIDLIST_ABSOLUTE folder, FolderSelection& selection);
 // Apply once, then only verify on later UI ticks. Revalidation runs before writes
 // and after COM callouts, which may pump cancellation/navigation messages.
+enum class SelectionRestoreMode { Apply, PreserveExisting, VerifyConfirmed };
 HRESULT RestoreSelection(IFolderView* view, PCIDLIST_ABSOLUTE folder,
-    const FolderSelection& selection, bool& applied, const std::function<bool()>& available);
+    const FolderSelection& selection, bool& applied, const std::function<bool()>& available,
+    SelectionRestoreMode mode = SelectionRestoreMode::Apply);
 
 // Empty startup views need a grace period for asynchronous /select launches.
 // This is bounded observation, not a guarantee about a future external request.

@@ -35,8 +35,11 @@ someone else's session. Never terminate Explorer to clean up a test.
    multi-tab source. Create disposable files and repeat with `explorer.exe
    /select,"<test-file>"`, explicit multi-selection, focused-but-unselected items,
    and empty folders. Include ordinary mouse movement during aggregation: it must
-   not cancel the transfer. A pending restore must continue with the same created
-   GUID and must not add duplicate tabs on subsequent reconciliation passes.
+   not interrupt validation. Also release Shift in the destination and in the
+   source after destination creation but before removal, without changing the
+   actual tab or selection. Confirm both cases still collect the source. A
+   pending restore must continue with the same created GUID and must not add
+   duplicate tabs on subsequent reconciliation passes.
    For a single-tab source, require destruction of its actual root HWND, not only
    disappearance from Shell automation. Preserve the remaining tabs of a multi-tab
    source until each is individually confirmed and removed.

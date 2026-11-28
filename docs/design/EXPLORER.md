@@ -105,16 +105,27 @@ bounded readiness, not a guarantee about a future external selection request.
 created view's folder and child readiness through
 `IFolderView2::GetSelectionState`, applies selection/focus once
 with ensure-visible semantics and confirms it before source removal. Controller
-readiness polls never repeat the native add or override a changed active tab/input.
-Source removal requires the captured selection to still match; failure preserves
-the original.
+readiness polls never repeat the native add or override a changed active tab.
+If input preceded the first write, a different non-empty destination selection
+is not overwritten. An empty selection or default focus before the first write
+does not by itself distinguish a new view from a user clearing its selection;
+do not veto compensation on that evidence alone. Once restoration has been
+confirmed, a subsequent verified mismatch is a state change, not loading. Leave
+the source intact and allow other transfers to proceed. Source removal also
+requires the captured source selection to still match.
 Initial missing/mismatched folder snapshots return `E_PENDING` only while the
-created GUID and input token remain current. A latched folder-ready flag survives
+created GUID remains current. A latched folder-ready flag survives
 controller polls: a later folder change aborts, even before a selection write.
 This readiness wait cannot be bypassed by an eager controller folder check.
 Canonical COM view identity is rechecked after callouts; matching a folder alone
-does not authorize writing to a replaced view. Input generation and a final
-non-pumping active-GUID check guard source deletion after selection capture.
+does not authorize writing to a replaced view. Input that invalidates a live
+restore, final destination snapshot or source check returns retryable readiness
+before removal; the next pass rechecks actual state for the same GUIDs. If
+interruption occurs after a selection write has started, later polls only verify
+its result, even if the rest of the writes did not run. The controller bounds
+that wait and preserves the source if restoration cannot be verified. Input generation and a final
+non-pumping active-GUID check guard source deletion. Once native removal has
+been invoked, no reply can authorize a retry of that invocation.
 
 Native `+` is adapted by an instance-local tab-actions vtable copy and a scoped
 Ctrl+T handler, not global code patching or a second UI. The adapter keeps the

@@ -106,7 +106,7 @@ bool HookClient::Prepare(HWND sender, HMODULE module, const WindowIdentity& wind
     lease_ = CreateEventW(nullptr, TRUE, FALSE, event_name.c_str());
     if (!lease_ || GetLastError() == ERROR_ALREADY_EXISTS) return false;
     if (native) {
-        input_changed_ = CreateEventW(nullptr, TRUE, FALSE, NativeInputEventName(identity_.nonce).c_str());
+        input_changed_ = CreateEventW(nullptr, TRUE, TRUE, NativeInputEventName(identity_.nonce).c_str());
         if (!input_changed_ || GetLastError() == ERROR_ALREADY_EXISTS) return false;
         completed_ = CreateEventW(nullptr, TRUE, FALSE, (NativeMappingName(identity_.nonce) + L".Ready").c_str());
         if (!completed_ || GetLastError() == ERROR_ALREADY_EXISTS) return false;
@@ -228,7 +228,7 @@ bool HookClient::ReadNative(std::vector<GUID>& tabs, GUID& active, OwnedPidl& fo
 }
 
 bool HookClient::CaptureNative(std::vector<GUID>& tabs, GUID& active, OwnedPidl& folder,
-    FolderSelection& selection, std::uint64_t& input_epoch)
+    FolderSelection& selection)
 {
     NativeExchange packet;
     if (!Exchange(GuardCommand::NativeCapture, packet) || !packet.count || packet.count > kMaxNativeTabs ||
@@ -238,7 +238,6 @@ bool HookClient::CaptureNative(std::vector<GUID>& tabs, GUID& active, OwnedPidl&
     folder = std::move(location->pidl);
     tabs.assign(packet.tabs, packet.tabs + packet.count);
     active = packet.active;
-    input_epoch = packet.input_epoch;
     return true;
 }
 
@@ -271,7 +270,7 @@ bool HookClient::AddNative(PCIDLIST_ABSOLUTE folder, GUID& created, std::uint64_
 }
 
 bool HookClient::RemoveNative(const GUID& tab, PCIDLIST_ABSOLUTE folder,
-    const FolderSelection& selection, std::uint64_t input_epoch, const HookClient& destination)
+    const FolderSelection& selection, const HookClient& destination)
 {
     NativeExchange packet;
     if (!destination.input_changed_ || &destination == this || !destination.window_.valid()) return false;
@@ -279,7 +278,6 @@ bool HookClient::RemoveNative(const GUID& tab, PCIDLIST_ABSOLUTE folder,
     packet.destination_pid = destination.window_.window.process_id;
     packet.destination_started_at = destination.window_.window.process_started_at;
     packet.active = tab;
-    packet.input_epoch = input_epoch;
     packet.folder_bytes = folder ? ILGetSize(folder) : 0;
     if (!packet.folder_bytes || packet.folder_bytes > sizeof(packet.folder) ||
         !EncodeSelection(selection, packet.selection, sizeof(packet.selection), packet.selection_bytes)) return false;

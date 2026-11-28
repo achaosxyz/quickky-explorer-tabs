@@ -51,19 +51,17 @@ public:
     bool Healthy();
     bool ReadNative(std::vector<GUID>& tabs, GUID& active, OwnedPidl& folder);
     bool CaptureNative(std::vector<GUID>& tabs, GUID& active, OwnedPidl& folder,
-        FolderSelection& selection, std::uint64_t& input_epoch);
+        FolderSelection& selection);
     bool RestoreNative(const GUID& tab, PCIDLIST_ABSOLUTE folder,
         const FolderSelection& selection, std::uint64_t input_epoch, std::uint32_t& progress);
     bool AddNative(PCIDLIST_ABSOLUTE folder, GUID& created, std::uint64_t& input_epoch);
     bool RemoveNative(const GUID& tab, PCIDLIST_ABSOLUTE folder,
-        const FolderSelection& selection, std::uint64_t input_epoch, const HookClient& destination);
+        const FolderSelection& selection, const HookClient& destination);
     bool RevealNative(const GUID& tab);
     // Only an acknowledged readiness poll can continue. Transport timeout is
     // never permission to repeat an already-started native mutation.
     HRESULT last_native_result() const noexcept { return native_result_; }
     bool native_waiting() const noexcept { return native_acknowledged_ && native_result_ == E_PENDING; }
-    bool native_input_unchanged() const noexcept
-    { return input_changed_ && WaitForSingleObject(input_changed_, 0) == WAIT_TIMEOUT; }
     bool AcceptInput(HWND sender, const GuardRequest& request) const;
     void Cancel() noexcept;
     bool Detach();

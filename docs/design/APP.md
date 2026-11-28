@@ -87,8 +87,9 @@ thread. New-candidate observations and discovery readiness hints arm one 25 ms
 workspace timer, never perform attachment in the WinEvent callback, and do not
 reset an already pending timer.
 Fast passes retry at 100 ms intervals until the one-second readiness window
-expires. Confirmed native-transfer progress also requests a 100 ms continuation;
-unconfirmed mutations do not extend that chain. These are requested timer delays,
+expires. Confirmed native-transfer progress or a pending acknowledged add within
+its continuation budget also requests a 100 ms pass; unacknowledged mutations
+do not extend that chain. These are requested timer delays,
 not end-to-end latency guarantees. The one-second discovery/recovery timer stays
 unchanged; fast passes re-probe discovery before reconciling the candidate map,
 so a window rejected before initialization need not wait for periodic discovery.

@@ -315,17 +315,17 @@ void TestFrameSelectionGuards()
     Check(fixture.frame->RestoreSelection(active, folder.pidl.get(), captured, applied, folder_ready, [] { return true; }) == E_ABORT,
         "Canceled lease prevents restoring");
     fixture.allowed = true;
-    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return true; }, [] {}) == E_ABORT && !fixture.actions.removals,
+    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return S_OK; }, [] {}) == E_ABORT && !fixture.actions.removals,
         "Changed source selection prevents source removal");
     Check(fixture.frame->RestoreSelection(active, folder.pidl.get(), captured, applied, folder_ready, [] { return true; }) == S_OK,
         "Restore through the native-frame owning-thread boundary");
     fixture.view->focused = 2;
-    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return true; }, [] {}) == E_ABORT && !fixture.actions.removals,
+    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return S_OK; }, [] {}) == E_ABORT && !fixture.actions.removals,
         "Changed source focus also prevents removal");
     fixture.view->focused = 3;
-    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return false; }, [] {}) == E_ABORT && !fixture.actions.removals,
+    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return E_ABORT; }, [] {}) == E_ABORT && !fixture.actions.removals,
         "Changed source input epoch prevents deletion");
-    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return true; }, [] {}) == S_OK && fixture.actions.removals == 1,
+    Check(fixture.frame->Remove(active, folder.pidl.get(), captured, [] { return S_OK; }, [] {}) == S_OK && fixture.actions.removals == 1,
         "Unchanged selection permits exactly one source removal");
 
     FrameCase replaced;
@@ -378,7 +378,9 @@ void TestInitialFolderReadiness()
         "A later folder change must not be mistaken for initial loading");
     Check(IsNativeRestoreProgress(0) && IsNativeRestoreProgress(kNativeRestoreFolderReady) &&
         IsNativeRestoreProgress(kNativeRestoreFolderReady | kNativeRestoreWriteConsumed) &&
-        !IsNativeRestoreProgress(kNativeRestoreWriteConsumed) && !IsNativeRestoreProgress(4),
+        IsNativeRestoreProgress(kNativeRestoreFolderReady | kNativeRestoreWriteConsumed | kNativeRestoreConfirmed) &&
+        !IsNativeRestoreProgress(kNativeRestoreWriteConsumed) && !IsNativeRestoreProgress(kNativeRestoreConfirmed) &&
+        !IsNativeRestoreProgress(kNativeRestoreFolderReady | kNativeRestoreConfirmed),
         "Only valid restore-progress transitions are accepted");
 }
 
@@ -509,13 +511,13 @@ void TestNativeViewFocus()
 
 void TestNativeInput()
 {
-    Check(!IsNativeTransferInput(WM_MOUSEMOVE, 0), "Ordinary hover must not cancel a native transfer");
+    Check(!IsNativeTransferInput(WM_MOUSEMOVE, 0), "Ordinary hover must not invalidate native validation");
     Check(!IsNativeTransferInput(WM_MOUSEMOVE, MK_CONTROL | MK_SHIFT), "Modifiers alone do not turn hover into a drag");
     for (const auto button : {MK_LBUTTON, MK_RBUTTON, MK_MBUTTON, MK_XBUTTON1, MK_XBUTTON2})
-        Check(IsNativeTransferInput(WM_MOUSEMOVE, button), "Button-held motion must cancel a native transfer");
+        Check(IsNativeTransferInput(WM_MOUSEMOVE, button), "Button-held motion must invalidate native validation");
     for (const auto message : {WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_LBUTTONDOWN, WM_LBUTTONUP,
         WM_RBUTTONDBLCLK, WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_XBUTTONDOWN, WM_NCLBUTTONDOWN, WM_NCXBUTTONUP})
-        Check(IsNativeTransferInput(message, 0), "Actionable input must still cancel a native transfer");
+        Check(IsNativeTransferInput(message, 0), "Actionable input must invalidate native validation");
     Check(!IsNativeTransferInput(WM_TIMER, 0) && !IsNativeTransferInput(WM_MOUSELEAVE, 0),
         "Timer and hover bookkeeping are not native-transfer input");
 }
@@ -528,32 +530,33 @@ void TestFinalRemovalGuards()
     hover.view->selected = {2}; hover.view->focused = 2;
     unsigned epoch = 1;
     for (unsigned i = 0; i < 20; ++i) if (IsNativeTransferInput(WM_MOUSEMOVE, 0)) ++epoch;
-    Check(hover.frame->Remove(hover.tab.id, folder.get(), selected, [&] { return epoch == 1; }, [] {}) == S_OK &&
+    Check(hover.frame->Remove(hover.tab.id, folder.get(), selected, [&] { return epoch == 1 ? S_OK : E_PENDING; }, [] {}) == S_OK &&
         hover.actions.removals == 1, "Hover must not strand a confirmed source tab");
 
     FrameCase pending;
     pending.view->selected = {2}; pending.view->focused = 2; pending.view->fail_focus = true;
-    Check(pending.frame->Remove(pending.tab.id, folder.get(), selected, [] { return true; }, [] {}) == E_PENDING &&
+    Check(pending.frame->Remove(pending.tab.id, folder.get(), selected, [] { return S_OK; }, [] {}) == E_PENDING &&
         !pending.actions.removals, "Source read readiness must continue before any native remove");
     pending.view->fail_focus = false;
     pending.actions.remove_result = E_PENDING;
-    Check(pending.frame->Remove(pending.tab.id, folder.get(), selected, [] { return true; }, [] {}) == E_UNEXPECTED &&
+    Check(pending.frame->Remove(pending.tab.id, folder.get(), selected, [] { return S_OK; }, [] {}) == E_UNEXPECTED &&
         pending.actions.removals == 1, "An invoked native remove must never be treated as a retryable readiness poll");
 
     HANDLE peer = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     Check(peer != nullptr, "Create owned destination-input fence");
     struct CloseEvent { HANDLE value; ~CloseEvent() { CloseHandle(value); } } close{peer};
+    Check(NativeInputFenceStatus(nullptr) == E_ABORT && NativeInputFenceStatus(peer) == S_OK,
+        "Only a live, reset input fence authorizes a final check");
     FrameCase source;
     source.view->selected = {2}; source.view->focused = 2;
+    const auto fence = [&] { return NativeInputFenceStatus(peer); };
     source.browser->shell->after_get = [&] { SetEvent(peer); };
-    Check(source.frame->Remove(source.tab.id, folder.get(), selected,
-        [&] { return WaitForSingleObject(peer, 0) == WAIT_TIMEOUT; }, [] {}) == E_ABORT && !source.actions.removals,
-        "Destination input during source COM reads must prevent final native removal");
+    Check(source.frame->Remove(source.tab.id, folder.get(), selected, fence, [] {}) == E_PENDING && !source.actions.removals,
+        "Destination input during source COM reads must request revalidation before native removal");
     source.browser->shell->after_get = {};
     ResetEvent(peer);
-    Check(source.frame->Remove(source.tab.id, folder.get(), selected,
-        [&] { return WaitForSingleObject(peer, 0) == WAIT_TIMEOUT; }, [] {}) == S_OK && source.actions.removals == 1,
-        "An unchanged destination fence allows exactly one native source removal");
+    Check(source.frame->Remove(source.tab.id, folder.get(), selected, fence, [] {}) == S_OK && source.actions.removals == 1,
+        "A renewed destination fence allows exactly one native source removal");
 }
 
 void TestFinalForegroundDelegation()
@@ -567,7 +570,7 @@ void TestFinalForegroundDelegation()
         Check(!delegations, "Public-view COM must finish before foreground delegation");
         ++reads;
     };
-    Check(source.frame->Remove(source.tab.id, folder.get(), selected, [] { return true; }, [&] {
+    Check(source.frame->Remove(source.tab.id, folder.get(), selected, [] { return S_OK; }, [&] {
         ++delegations;
         reads_at_delegation = reads;
         Check(reads && !source.actions.removals, "Delegate only after source validation and before native removal");
@@ -577,18 +580,18 @@ void TestFinalForegroundDelegation()
     FrameCase canceled;
     canceled.view->selected = {2}; canceled.view->focused = 2;
     bool peer_unchanged = true;
-    Check(canceled.frame->Remove(canceled.tab.id, folder.get(), selected, [&] { return peer_unchanged; },
-        [&] { peer_unchanged = false; }) == E_ABORT && !canceled.actions.removals,
-        "Cancellation at the handoff boundary still preserves the source tab");
+    Check(canceled.frame->Remove(canceled.tab.id, folder.get(), selected, [&] { return peer_unchanged ? S_OK : E_PENDING; },
+        [&] { peer_unchanged = false; }) == E_PENDING && !canceled.actions.removals,
+        "Input at the handoff boundary requires revalidation and preserves the source tab");
 
     FrameCase invalid;
     invalid.view->selected = {3}; invalid.view->focused = 3;
     unsigned invalid_delegations = 0;
-    Check(invalid.frame->Remove(invalid.tab.id, folder.get(), selected, [] { return true; },
+    Check(invalid.frame->Remove(invalid.tab.id, folder.get(), selected, [] { return S_OK; },
         [&] { ++invalid_delegations; }) == E_ABORT && !invalid_delegations && !invalid.actions.removals,
         "A changed source selection must not delegate permission or remove a tab");
     invalid.view->selected = {2}; invalid.view->focused = 2;
-    Check(invalid.frame->Remove(invalid.tab.id, folder.get(), selected, [] { return true; }, {}) == E_ABORT &&
+    Check(invalid.frame->Remove(invalid.tab.id, folder.get(), selected, [] { return S_OK; }, {}) == E_ABORT &&
         !invalid.actions.removals, "A missing handoff callback must not silently skip foreground delegation");
 }
 
@@ -678,6 +681,23 @@ void TestRestore()
     view->selected = {2, 3};
     Check(RestoreSelection(view.Get(), folder.get(), Selection({}), applied, valid) == S_OK && view->selected.empty(),
         "Restore empty selection without requiring nonexistent focus");
+
+    applied = false;
+    view->selected = {9}; view->focused = 9;
+    const auto prior_writes = view->writes;
+    Check(RestoreSelection(view.Get(), folder.get(), captured, applied, valid, SelectionRestoreMode::PreserveExisting) == E_ABORT &&
+        !applied && view->writes == prior_writes && view->selected == std::vector<unsigned>({9}),
+        "Do not overwrite a different explicit selection after destination input");
+    view->selected.clear();
+    Check(RestoreSelection(view.Get(), folder.get(), captured, applied, valid, SelectionRestoreMode::PreserveExisting) == S_OK && applied &&
+        view->selected == std::vector<unsigned>({2, 3}) && view->focused == 3,
+        "Destination input alone does not prevent compensation in an otherwise unchanged view");
+    const auto confirmed_writes = view->writes;
+    Check(RestoreSelection(view.Get(), folder.get(), captured, applied, valid, SelectionRestoreMode::VerifyConfirmed) == S_OK &&
+        view->writes == confirmed_writes, "Retry after input verifies the same restored selection without writing");
+    view->selected.clear();
+    Check(RestoreSelection(view.Get(), folder.get(), captured, applied, valid, SelectionRestoreMode::VerifyConfirmed) == E_ABORT &&
+        view->writes == confirmed_writes, "A verified destination mismatch after confirmation is not pending readiness");
 }
 
 void TestReentrancyAndDeferredConfirmation()
@@ -689,8 +709,13 @@ void TestReentrancyAndDeferredConfirmation()
     bool applied = false;
     view->selected = {9};
     view->after_write = [&] { available = false; };
-    Check(RestoreSelection(view.Get(), folder.get(), selection, applied, [&] { return available; }) == E_ABORT && view->writes == 1,
+    Check(RestoreSelection(view.Get(), folder.get(), selection, applied, [&] { return available; }) == E_ABORT &&
+        applied && view->writes == 1,
         "Reentrant cancellation after deselection prevents subsequent writes");
+    available = true;
+    Check(RestoreSelection(view.Get(), folder.get(), selection, applied, [&] { return available; },
+        SelectionRestoreMode::PreserveExisting) == E_PENDING && view->writes == 1,
+        "Revalidation after an interrupted partial write never restarts compensation");
     view = Make<View>(); available = true; applied = false;
     view->selected = {9}; view->after_write = [&] { view->folder = 71; };
     Check(RestoreSelection(view.Get(), folder.get(), selection, applied, [] { return true; }) == E_ABORT && view->writes == 1,

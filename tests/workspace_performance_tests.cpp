@@ -6,6 +6,10 @@
 #include <stdexcept>
 
 namespace quickky {
+struct HookClientTestAccess {
+    static void BindIdentity(HookClient& client, NativeWindow window) { client.window_.window.handle = window; }
+};
+
 struct WorkspaceControllerTestAccess {
     static void Native(WorkspaceController& controller, bool native) { controller.native_ = native; }
     static void Add(WorkspaceController& controller, NativeWindow window)
@@ -23,12 +27,23 @@ struct WorkspaceControllerTestAccess {
     { controller.ReconcileEntries(locations, attachments); }
     static void Release(WorkspaceController& controller, NativeWindow window, const WindowIdentity& identity)
     { controller.ReleaseIfCurrent(window, identity); }
-    static void Pending(WorkspaceController& controller)
+    static void Pending(WorkspaceController& controller, ULONGLONG started = GetTickCount64())
     {
         controller.native_pending_ = std::make_shared<WorkspaceController::NativeTransfer>();
-        controller.native_pending_->source.window.handle = 42;
-        controller.native_pending_->destination.window.handle = 84;
+        auto& pending = *controller.native_pending_;
+        pending.deadline = started + WorkspaceController::kNativeContinuationMs;
+        for (const auto window : {NativeWindow{42}, NativeWindow{84}}) {
+            if (Contains(controller, window)) HookClientTestAccess::BindIdentity(*Hold(controller, window), window);
+        }
+        pending.source = Contains(controller, 42) ? Hold(controller, 42)->window() : WindowIdentity{};
+        pending.destination = Contains(controller, 84) ? Hold(controller, 84)->window() : WindowIdentity{};
+        pending.source.window.handle = 42;
+        pending.destination.window.handle = 84;
     }
+    static ULONGLONG Deadline(const WorkspaceController& controller) { return controller.native_pending_->deadline; }
+    static void Continue(WorkspaceController& controller, ULONGLONG now) { controller.ContinueNativeTransfer({}, now); }
+    static bool Quarantined(const WorkspaceController& controller, NativeWindow window)
+    { return controller.quarantined_.count(window) != 0; }
 };
 
 struct TabStripTestAccess {
@@ -104,6 +119,18 @@ void TestPublication()
         Check(controller.native_transfer_pending(), "An acknowledged add retains continuation state");
         Check(controller.Refresh({}) && !controller.native_transfer_pending() &&
             !controller.native_transfer_completed(), "Missing attachments retire pending work even with no main frame");
+        Access::Add(controller, 42);
+        Access::Add(controller, 84);
+        Access::Pending(controller, 1000);
+        const auto deadline = Access::Deadline(controller);
+        Access::Continue(controller, deadline - 1);
+        Check(controller.native_transfer_pending() && Access::Deadline(controller) == deadline,
+            "Missing folder coverage waits without renewing the continuation budget");
+        Access::Continue(controller, deadline);
+        Check(!controller.native_transfer_pending() && !controller.native_transfer_completed() &&
+            Access::Contains(controller, 42) && Access::Contains(controller, 84) &&
+            Access::Quarantined(controller, 42) && !Access::Quarantined(controller, 84),
+            "Expiry releases the slot, keeps both entries and prevents a duplicate add from the same source");
         Access::Pending(controller);
         Access::Add(controller, 42);
         auto in_flight = Access::Hold(controller, 42);

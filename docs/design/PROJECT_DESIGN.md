@@ -21,20 +21,29 @@ maximized placement restored. This is separate from raw native drop behavior and
 does not verify every launch route or all view state. Navigation history is not
 preserved.
 
-Transfer cancellation tracks actionable input: keys, mouse buttons, wheels and
-button-held motion. Ordinary hover motion is not a cancellation event; native
-selection, folder, GUID and view-identity checks remain mandatory. Destination
-restoration polls for its initial folder within per-command deadlines. Once that
-folder has been observed, a changed folder aborts the move.
+Keys, mouse buttons, wheels and button-held motion invalidate a validation in
+progress, but input alone does not abandon a transfer. Revalidate the same
+created tab on a later pass, without adding a duplicate. Native selection,
+folder, GUID and view-identity checks remain mandatory; ordinary hover does not
+invalidate them. Destination restoration polls for its initial folder within
+per-command deadlines. Once that folder is observed, a changed folder aborts.
 The controller confirms the restored destination before removing the source GUID;
 neither waiting nor a failed move permits another native add or a whole-frame close.
-Protocol 10 acknowledges each restore-readiness poll. A pending transfer retains
-the created GUID, attachment identities, original selection/input tokens and
-restore progress across controller passes. Known loading work schedules another
-100-ms pass and does not enter permanent quarantine. Incomplete public folder
+Protocol 11 acknowledges each restore-readiness poll. A pending transfer retains
+the created GUID, attachment identities, original selection, destination-add
+input generation and restore progress across controller passes. A verified
+restore rearms the destination fence; input before or during the final destination
+snapshot or source validation retries verification before any native removal.
+Known waiting work schedules another 100-ms pass and does not enter permanent
+quarantine. Incomplete public folder
 coverage pauses its mutations without canceling the existing leases; identity
 loss, rejected scope, actual changed state and unacknowledged native side effects
-remain fail-closed. Stop discards continuation state after canceling its leases.
+remain fail-closed. A transfer has an eight-second continuation budget starting
+when add is acknowledged. Expiry retires the pending transfer without another
+mutation or replay, so a stalled view cannot block unrelated sources. A pass
+already doing validation checks the budget again before attempting source
+removal; native calls already made are not rolled back. Stop discards
+continuation state after canceling its leases.
 
 Every confirmed native transfer requests destination activation, whether the main
 frame is normal, maximized or minimized. Restore only minimized frames, preserving
@@ -419,14 +428,18 @@ adds these concrete contracts:
   are offline regression oracles only. Neither data type travels over IPC.
 - **Native file selection:** at most 256 selected child PIDLs and an optional
   focused child, encoded within 64 KiB independently of the folder PIDL. Protocol
-  version 9 carries these bytes, never COM pointers. `NativeCapture` settles source
+  version 11 carries these bytes, never COM pointers. `NativeCapture` settles source
   reads (50 ms unchanged, 200 ms grace for empty selections) and `NativeRestore`
   polls the exact destination view. Capture uses posted/timer UI work bounded to
   800 ms, below the 2-second exchange deadline. Restore returns acknowledged
-  readiness to the controller and carries folder-ready/write-consumed flags
-  across its 100-ms passes, without sleeps or repeated adds. Lease-bound input
-  generations and nonce-named change events span capture/add to final removal.
-  Actionable input cancels rather than overwrites the user; unpressed hover does not.
+  readiness with folder-ready, write-consumed and confirmed flags. The controller
+  retains them and the fixed post-add deadline across its 100-ms passes, without
+  sleeps or repeated adds. Input generations
+  protect in-progress validations; the destination change event runs from the
+  last successful restore confirmation through final removal and reveal. The
+  destination-add generation guards against overwriting a different explicit
+  file selection before compensation. Source removal compares the original
+  selection to the current state, not to an input counter from capture.
 
 Concepts are not permission to introduce generic frameworks or speculative
 serialization. Concrete types and IPC payloads must be documented with their
@@ -534,8 +547,9 @@ The attachment flow is:
 4. Route Windows 10 Quickky actions through group policy and the target bridge.
    Windows 11 reads the active native tab, creates it through the destination's
    tab-drop action, confirms the destination GUID/PIDL and restored file selection,
-   and removes only that source tab after folder/GUID/selection/input revalidation,
-   verifying its absence. After confirmation,
+   and removes only that source tab after folder/GUID/selection revalidation,
+   verifying its absence. A stale validation retries the same transfer before
+   invoking native removal. After confirmation,
    every destination receives a nonce-bound reveal command: revalidate/select
    the created GUID and restore only a minimized destination on its owning UI
    thread, preserving normal/maximized placement. Request foreground activation

@@ -4,6 +4,15 @@
 
 namespace quickky {
 
+// An input change invalidates only the current proof, not the attachment.
+inline HRESULT NativeInputFenceStatus(HANDLE event)
+{
+    if (!event) return E_ABORT;
+    const auto status = WaitForSingleObject(event, 0);
+    if (status == WAIT_TIMEOUT) return S_OK;
+    return status == WAIT_OBJECT_0 ? E_PENDING : E_ABORT;
+}
+
 // Native-transfer input classification used by the message hook and owned tests.
 inline bool IsNativeTransferInput(UINT message, WPARAM buttons)
 {

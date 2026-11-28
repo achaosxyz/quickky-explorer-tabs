@@ -15,7 +15,7 @@ namespace quickky {
 // Owns only a message-only peer and anonymous transport objects. Production
 // serialization/waiting/cancellation run unchanged, without hooking Explorer.
 struct HookClientTestAccess {
-    enum class Reply { Pending, PendingConsumed, Success, Timeout, WrongVersion, WrongRequest, WrongState };
+    enum class Reply { Pending, PendingConsumed, Success, Rejected, Timeout, WrongVersion, WrongRequest, WrongState };
     HookClient client;
     Reply reply = Reply::Pending;
     unsigned requests = 0;
@@ -59,6 +59,7 @@ struct HookClientTestAccess {
     }
 
     bool LeaseCanceled() const { return WaitForSingleObject(client.lease_, 0) == WAIT_OBJECT_0; }
+    bool InputInvalidated() const { return WaitForSingleObject(client.input_changed_, 0) == WAIT_OBJECT_0; }
     GUID nonce() const { return client.identity_.nonce; }
     void InvalidateIdentity() { client.window_.generation = 0; }
 
@@ -83,7 +84,8 @@ private:
         if (data.dwData != kGuardProtocol || data.cbData != sizeof(GuardRequest) || !data.lpData) return 0;
         const auto& request = *static_cast<const GuardRequest*>(data.lpData);
         if (request.command == GuardCommand::Detach) return 1;
-        if (request.command != GuardCommand::NativeRestore && request.command != GuardCommand::NativeRemove) return 0;
+        if (request.command != GuardCommand::NativeRestore && request.command != GuardCommand::NativeRemove &&
+            request.command != GuardCommand::NativeSnapshot) return 0;
         auto& packet = *self->client.exchange_;
         ++self->requests;
         self->received_progress = packet.count;
@@ -93,15 +95,18 @@ private:
         self->valid_requests = self->valid_requests && request.version == kGuardVersion &&
             request.target == reinterpret_cast<UINT_PTR>(window) && packet.state == 0 &&
             packet.version == kGuardVersion && packet.request == ++self->sequence_ &&
-            request.input_tab == packet.request && packet.input_epoch == 73 &&
-            InlineIsEqualGUID(packet.active, GUID{1});
+            request.input_tab == packet.request && packet.input_epoch ==
+                (request.command == GuardCommand::NativeRestore ? 73 : 0) &&
+            InlineIsEqualGUID(packet.active, request.command == GuardCommand::NativeSnapshot ? GUID{} : GUID{1});
         if (self->reply == Reply::Timeout) {
             InterlockedExchange(&packet.state, 1); // Accepted, but never acknowledged.
             return 1;
         }
-        packet.result = self->reply == Reply::Success ? S_OK : E_PENDING;
-        packet.count = request.command == GuardCommand::NativeRemove ? 0 :
-            kNativeRestoreFolderReady | (self->reply == Reply::Pending ? 0 : kNativeRestoreWriteConsumed);
+        packet.result = self->reply == Reply::Success ? S_OK : self->reply == Reply::Rejected ? E_ABORT : E_PENDING;
+        packet.count = request.command != GuardCommand::NativeRestore ? 0 :
+            self->received_progress | kNativeRestoreFolderReady |
+            (self->reply == Reply::Pending ? 0 : kNativeRestoreWriteConsumed) |
+            (self->reply == Reply::Success ? kNativeRestoreConfirmed : 0);
         if (self->reply == Reply::WrongVersion) ++packet.version;
         if (self->reply == Reply::WrongRequest) ++packet.request;
         InterlockedExchange(&packet.state, self->reply == Reply::WrongState ? 1 : 2);
@@ -924,7 +929,7 @@ void TestNativeExchangeAcknowledgment()
         Check(!peer.client.RestoreNative(GUID{1}, &folder, selection, 73, progress) &&
             peer.client.native_waiting() && peer.client.last_native_result() == E_PENDING &&
             progress == quickky::kNativeRestoreFolderReady && !peer.LeaseCanceled() &&
-            peer.client.native_input_unchanged(), "Acknowledged loading retains progress and a live lease");
+            !peer.InputInvalidated(), "Acknowledged loading retains progress and a live lease");
         peer.reply = Fixture::Reply::PendingConsumed;
         Check(!peer.client.RestoreNative(GUID{1}, &folder, selection, 73, progress) &&
             peer.client.native_waiting() &&
@@ -934,10 +939,24 @@ void TestNativeExchangeAcknowledgment()
         peer.reply = Fixture::Reply::Success;
         Check(peer.client.RestoreNative(GUID{1}, &folder, selection, 73, progress) &&
             !peer.client.native_waiting() && peer.client.last_native_result() == S_OK &&
-            progress == (quickky::kNativeRestoreFolderReady | quickky::kNativeRestoreWriteConsumed) &&
+            progress == (quickky::kNativeRestoreFolderReady | quickky::kNativeRestoreWriteConsumed | quickky::kNativeRestoreConfirmed) &&
             peer.received_progress == (quickky::kNativeRestoreFolderReady | quickky::kNativeRestoreWriteConsumed) &&
             peer.requests == 3 &&
             peer.valid_requests && !peer.LeaseCanceled(), "The next request echoes progress and confirms restoration");
+        peer.reply = Fixture::Reply::Pending;
+        Check(!peer.client.RestoreNative(GUID{1}, &folder, selection, 73, progress) && peer.client.native_waiting() &&
+            (peer.received_progress & quickky::kNativeRestoreConfirmed) && progress == peer.received_progress,
+            "A post-confirmation retry retains proof that a later mismatch is not initial loading");
+        std::vector<GUID> tabs{GUID{1}};
+        GUID active{1};
+        quickky::OwnedPidl snapshot;
+        Check(!peer.client.ReadNative(tabs, active, snapshot) && peer.client.native_waiting() &&
+            tabs.size() == 1 && InlineIsEqualGUID(active, GUID{1}) && !snapshot && !peer.LeaseCanceled(),
+            "A stale destination snapshot leaves outputs unpublished and requests another validation");
+        peer.reply = Fixture::Reply::Rejected;
+        Check(!peer.client.ReadNative(tabs, active, snapshot) && !peer.client.native_waiting() &&
+            peer.client.last_native_result() == E_ABORT && peer.valid_requests,
+            "A genuine destination snapshot rejection is not retryable");
     }
     for (const auto failure : {Fixture::Reply::Timeout, Fixture::Reply::WrongVersion,
         Fixture::Reply::WrongRequest, Fixture::Reply::WrongState}) {
@@ -950,7 +969,7 @@ void TestNativeExchangeAcknowledgment()
         Check(!peer.client.RestoreNative(GUID{1}, &folder, selection, 73, progress) &&
             !peer.client.native_waiting() && peer.client.last_native_result() == E_PENDING &&
             progress == quickky::kNativeRestoreFolderReady && peer.LeaseCanceled() &&
-            !peer.client.native_input_unchanged() && peer.requests == 2 && peer.valid_requests,
+            peer.InputInvalidated() && peer.requests == 2 && peer.valid_requests,
             "Unconfirmed replies cancel both fences without importing progress or reusing old acknowledgment");
         peer.CompleteLate();
         Check(!peer.client.RestoreNative(GUID{1}, &folder, selection, 73, progress) &&
@@ -964,16 +983,19 @@ void TestNativeForegroundDestinationIdentity()
     using Fixture = quickky::HookClientTestAccess;
     Fixture source, destination, invalid;
     Check(source.Start() && destination.Start() && invalid.Start(), "Create owned foreground-handoff peers");
-    source.reply = Fixture::Reply::Success;
     const ITEMIDLIST folder{};
     const quickky::FolderSelection selection;
-    Check(!source.client.RemoveNative(GUID{1}, &folder, selection, 73, source.client) && source.requests == 0,
+    Check(!source.client.RemoveNative(GUID{1}, &folder, selection, source.client) && source.requests == 0,
         "Source cannot delegate foreground permission to itself as a destination attachment");
     invalid.InvalidateIdentity();
-    Check(!source.client.RemoveNative(GUID{1}, &folder, selection, 73, invalid.client) && source.requests == 0,
+    Check(!source.client.RemoveNative(GUID{1}, &folder, selection, invalid.client) && source.requests == 0,
         "Invalid destination identity must not send a source-removal request");
-    Check(source.client.RemoveNative(GUID{1}, &folder, selection, 73, destination.client) &&
-        source.valid_requests && source.requests == 1 && !source.LeaseCanceled(),
+    Check(!source.client.RemoveNative(GUID{1}, &folder, selection, destination.client) &&
+        source.client.native_waiting() && !source.LeaseCanceled() && source.requests == 1,
+        "An acknowledged pre-removal input invalidation remains retryable");
+    source.reply = Fixture::Reply::Success;
+    Check(source.client.RemoveNative(GUID{1}, &folder, selection, destination.client) &&
+        source.valid_requests && source.requests == 2 && !source.LeaseCanceled(),
         "An acknowledged removal carries a valid destination foreground identity");
     Check(source.received_destination_pid == destination.client.window().window.process_id &&
         source.received_destination_start == destination.client.window().window.process_started_at &&

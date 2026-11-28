@@ -17,10 +17,15 @@ selection revalidation. Destination restoration performs bounded initial-folder
 readiness polls before the controller's final GUID/PIDL confirmation; a loading folder
 is not an immediate transfer failure. A single pending native transfer retains
 source/destination attachment identities, the source and created GUIDs, original
-folder/selection, input generations and restore progress. An acknowledged restore
-or pre-removal readiness poll resumes on a later pass without another add. Pending
-roots retain their leases while public folder coverage is incomplete; no further
-mutation is allowed until both scopes are confirmed. Proven out-of-scope paths,
+folder/selection, destination-add input generation and restore progress. An
+acknowledged restore or pre-removal readiness poll resumes on a later pass
+without another add. That includes input during validation: it cannot quarantine
+a source by itself. After add, the next pass uses fresh public folder coverage
+rather than the snapshot from before creation. Pending roots retain their leases
+while public folder coverage is incomplete; no further mutation is allowed until
+both scopes are confirmed. An eight-second budget begins after add is acknowledged
+and is not renewed by readiness replies. Expiry releases the pending slot without
+closing either side or retrying the add. Proven out-of-scope paths,
 identity/lease loss or genuine changed state still abort rather than discarding
 the source. A write-ahead mutation barrier spans native add and final removal;
 recovery cannot lose an uncertain add merely because its entry changed. The

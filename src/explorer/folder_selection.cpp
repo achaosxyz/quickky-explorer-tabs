@@ -169,7 +169,8 @@ HRESULT ResolveNativeFolderView(IUnknown* host, IFolderView** view)
 }
 
 HRESULT RestoreSelection(IFolderView* view, PCIDLIST_ABSOLUTE folder,
-    const FolderSelection& selection, bool& applied, const std::function<bool()>& available)
+    const FolderSelection& selection, bool& applied, const std::function<bool()>& available,
+    SelectionRestoreMode mode)
 {
     if (!available || !available()) return E_ABORT;
     FolderSelection current;
@@ -177,7 +178,13 @@ HRESULT RestoreSelection(IFolderView* view, PCIDLIST_ABSOLUTE folder,
     if (!available()) return E_ABORT;
     if (read != S_OK) return read;
     if (SelectionRestored(selection, current)) return S_OK;
+    // A mismatch after a prior confirmation is observed change, not a write
+    // whose readback might still be loading.
+    if (mode == SelectionRestoreMode::VerifyConfirmed) return E_ABORT;
     if (applied) return E_PENDING; // Never repeat writes after accepting an apply.
+    // A newly created view may have a default focus item. Do not mistake it for
+    // an explicit selection, or overwrite a different selection after input.
+    if (mode == SelectionRestoreMode::PreserveExisting && !current.selected.empty()) return E_ABORT;
     // A folder PIDL can be published before its contents. Confirm each requested
     // child is recognized by the new view before making any selection writes.
     ComPtr<IFolderView2> ready;
@@ -195,16 +202,17 @@ HRESULT RestoreSelection(IFolderView* view, PCIDLIST_ABSOLUTE folder,
     if (!available()) return E_ABORT;
     auto old_items = Children(current);
     auto new_items = Children(selection);
-    // Mark before the first write: reentrancy/failure is not permission to retry.
-    applied = true;
+    // Mark only once preflight passed, before a write can start dispatching.
     if (!old_items.empty()) {
         if (!available() || CheckFolder(view, folder) != S_OK || !available()) return E_ABORT;
+        applied = true;
         const auto result = view->SelectAndPositionItems(static_cast<UINT>(old_items.size()),
             old_items.data(), nullptr, SVSI_DESELECT | SVSI_NOTAKEFOCUS);
         if (FAILED(result) || !available()) return FAILED(result) ? result : E_ABORT;
     }
     if (!new_items.empty()) {
         if (!available() || CheckFolder(view, folder) != S_OK || !available()) return E_ABORT;
+        applied = true;
         const auto result = view->SelectAndPositionItems(static_cast<UINT>(new_items.size()),
             new_items.data(), nullptr, SVSI_SELECT | SVSI_NOTAKEFOCUS);
         if (FAILED(result) || !available()) return FAILED(result) ? result : E_ABORT;
@@ -216,6 +224,7 @@ HRESULT RestoreSelection(IFolderView* view, PCIDLIST_ABSOLUTE folder,
         if (std::any_of(selection.selected.begin(), selection.selected.end(), [&selection](const OwnedPidl& item) {
             return SameItem(item.get(), selection.focused.get());
         })) flags |= SVSI_SELECT;
+        applied = true;
         const auto result = view->SelectAndPositionItems(1, &focused, nullptr, flags);
         if (FAILED(result) || !available()) return FAILED(result) ? result : E_ABORT;
     }

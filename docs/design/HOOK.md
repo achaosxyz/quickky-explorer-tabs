@@ -56,24 +56,28 @@ therefore means unconfirmed completion, not rollback or a preserved source; the
 controller quarantines the source identity instead of retrying the mutation. Native
 commit binds a matched `NativeFrame` and current-folder input only, without a
 guard, region clipping, Quickky strip, or window visibility changes.
-Protocol version 10 carries bounded file-selection snapshots and executes
+Protocol version 11 carries bounded file-selection snapshots and executes
 `NativeCapture`/`NativeRestore` on the same posted-command path. Capture readiness
 uses a 25-ms UI timer with an 800-ms limit, below the exchange's two-second deadline;
 there are no sleeps. Source capture requires 50 ms unchanged observations and a
 200-ms grace for empty selection. Restore performs one readiness poll per command
 and acknowledges `E_PENDING` for later controller reconciliation. Its progress
 flags survive those commands, so it writes once and then only confirms. The
-existing message hook records target keyboard/mouse
-input; capture/add return generation tokens that restore/final removal must echo,
-rejecting actionable input across the whole operation including IPC gaps.
+message hook records target keyboard/mouse input. Destination add returns the
+generation used to protect a different explicit selection before compensation;
+restore and source removal sample current generations for their own validation.
 `native_input.h` defines that filter: keys, mouse buttons, wheels and button-held
 client motion advance the generation. Unpressed hover motion does not: Explorer
 can synthesize it during layout/activation without any selection or navigation
 command. Independent selection, folder and view checks still protect both ends.
-The destination's nonce-named input-change event stays armed from add to final
-source removal. Source-side validation checks that peer event without pumping
-after its COM reads, so target input/cancellation during those reads cannot pass
-the last pre-mutation guard. The event does not cancel an ordinary attachment.
+Successful destination restore rearms its nonce-named input-change event after
+checking the actual tab, folder, view and selection. The final destination snapshot
+checks that event on both sides of its read; a signaled fence takes precedence over
+stale snapshot data. Source-side validation checks that peer event without pumping
+after its COM reads. New input returns acknowledged
+`E_PENDING` before removal; the next pass revalidates the same destination and
+source. Lease or process loss remains terminal. The event does not cancel an
+ordinary attachment.
 The remove request also carries the destination PID and process creation time.
 Before source removal, the source UI thread opens and validates that process and
 provides a non-pumping foreground-delegation callback to `NativeFrame::Remove`.
@@ -86,7 +90,8 @@ the destination still reveals only after confirmed transfer. Foreground denial
 does not authorize bypasses, repeating removal or discarding confirmed progress.
 Destination restore retains an initial-folder-ready flag across controller polls;
 only the initial missing/mismatched folder may wait. A folder change after it
-was observed, an active-tab change or a canceled input token aborts. Reentrant
+was observed or an active-tab change aborts. Input during a restore command
+requests a new poll without repeating a consumed write. Reentrant
 native posts cannot execute an occupied request twice. Add and an already-invoked
 native remove are never retried; acknowledged pre-removal readiness can continue
 on a later controller pass. Detach cancels the capture timer; the callback/mapping
