@@ -77,9 +77,11 @@ excluding execute-only and guarded pages. The existing
 13-slot tab-actions interface and typed drop entry point remain explicit private
 contracts. A new compiler or changed private behavior may require a new reviewed
 contract; finding symbols alone must never authorize native calls.
-Typed entries use full byte templates, not raw body hashes. Only external address
+Typed entries use full byte templates, not raw body hashes. External address
 operands emitted by offline disassembly may vary, with checked target section
-permissions and consistent shared references. Internal branch distances, field
+permissions and consistent shared references. Family 1 also accepts changes
+to reviewed diagnostic source lines in slots 4, 5, 9 and 10 while preserving
+their source order. Internal branch distances, field
 accesses, opcodes and extents are not masked. The accessor/lookup family checks
 retain their existing normalized structural contracts.
 Active GUID/PIDL snapshots use the matched native `GetTabDataById` action on the

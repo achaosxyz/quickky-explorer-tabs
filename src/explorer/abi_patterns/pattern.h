@@ -5,7 +5,7 @@
 
 namespace quickky {
 
-// Only offline-disassembled external address operands may vary. The instruction
+// Reviewed source lines are metadata, not address references. For addresses the instruction
 // end determines rel32/RIP-relative resolution; identity preserves shared targets
 // across the interface, and permissions describe the referenced image section.
 struct NativeCodeReference {
@@ -13,6 +13,12 @@ struct NativeCodeReference {
     std::uint16_t end = 0;
     std::uint32_t permissions = 0;
     std::uint16_t identity = 0;
+    bool source_line = false;
+
+    static constexpr NativeCodeReference Line(std::uint16_t offset)
+    {
+        return {offset, static_cast<std::uint16_t>(offset + 4), 0, 0, true};
+    }
 };
 
 struct NativeCodePattern {

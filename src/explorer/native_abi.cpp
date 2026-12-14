@@ -262,6 +262,7 @@ namespace {
 struct ReferenceBindings {
     std::array<DWORD, 1024> targets{};
     std::array<bool, 1024> present{};
+    DWORD last_line = 0;
 
     bool Bind(unsigned identity, DWORD target)
     {
@@ -343,6 +344,14 @@ struct PatternScan {
             const auto& ref = pattern.references[i];
             if (ref.operand < cursor || ref.end != ref.operand + 4 || ref.end > pattern.length ||
                 std::memcmp(image.bytes + rva + cursor, pattern.bytes + cursor, ref.operand - cursor)) return false;
+            if (ref.source_line) {
+                // Only reviewed diagnostic sites, in source order across the variant.
+                const auto line = Read<DWORD>(image.bytes + rva + ref.operand);
+                if (line <= bindings.last_line || line > INT32_MAX) return false;
+                bindings.last_line = line;
+                cursor = ref.end;
+                continue;
+            }
             const auto target = static_cast<std::int64_t>(rva) + ref.end +
                 Read<std::int32_t>(image.bytes + rva + ref.operand);
             if (target < 0 || target > MAXDWORD ||

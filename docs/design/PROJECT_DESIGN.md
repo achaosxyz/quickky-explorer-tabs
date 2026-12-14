@@ -288,8 +288,10 @@ tables through their data-accessor slot, validate all thirteen complete entries,
 and independently locate a unique window table. Accessor/lookup relocation and
 derived fields follow the reviewed family rules. Other entries use complete
 byte templates with explicit, disassembler-reviewed external rel32/RIP-relative
-operands, rather than raw whole-function SHA256. Opcode bytes, internal branches,
-field offsets and function extents remain exact. Each variable operand must resolve
+operands, rather than raw whole-function SHA256.
+Family 1 also permits ordered positive diagnostic source lines at reviewed
+entry operands, independently of address relocation. Opcode bytes, internal branches,
+field offsets and function extents remain exact. Each address operand must resolve
 inside the expected image section permissions; shared reference identities must
 remain consistent across the matched interface. No runtime instruction decoder,
 version fallback, unchecked byte scanning or general rel32 wildcarding is allowed.
@@ -422,8 +424,8 @@ adds these concrete contracts:
   or Windows UI language; no language-picker page is implemented.
 - **Native ABI family/variant:** an accessor-rule ID, reviewed function extents
   and complete-entry/window-entry byte templates, with explicit external operand
-  offsets, target section permissions and shared-reference IDs, but no version
-  or fixed RVA.
+  offsets, target section permissions, shared-reference IDs and reviewed diagnostic
+  line sites, but no version or fixed RVA.
   The target discovers tables and derives layout locally. Exact-image profiles
   are offline regression oracles only. Neither data type travels over IPC.
 - **Native file selection:** at most 256 selected child PIDLs and an optional

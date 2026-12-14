@@ -26,7 +26,8 @@ or complete native-tab replacement.
 3. Keep tabs disabled by default. Windows 10 custom groups require single-view
    windows and restore hidden members on disable/exit/controller loss. Windows 11
    recognizes one of five built-in accessor families plus reviewed complete-entry
-   byte templates with checked external address operands/shared references,
+   byte templates with checked external address operands/shared references
+   and reviewed family-1 diagnostic line operands,
    discovering actual tables without fixed version/RVA selection
    or symbol downloads. Versioned maps are offline test oracles only. Confirm
    destination GUID/PIDL and bounded file-selection/focus restoration before

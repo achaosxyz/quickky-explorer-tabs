@@ -194,7 +194,7 @@ input described in the overall design, not these ExplorerFrame research samples.
 Production uses `abi_patterns/pattern.h`, `native_abi_patterns.cpp` and five
 `abi_patterns/family_N.cpp` units. A family owns its reviewed data-accessor shape,
 lookup/cold-fragment checks and complete-entry variants. A variant contains only
-byte templates, extents, checked address references and a window-entry template: no DLL version,
+byte templates, extents, checked address references, reviewed line sites and a window-entry template: no DLL version,
 CodeView identity, image size or locator RVA. Identical variants are deduplicated.
 The five families are separate contracts, not one permissive wildcard pattern.
 There are 36 deduplicated address-normalized entry variants across the 54 reference
@@ -216,7 +216,7 @@ a runtime admission criterion for those entries. Offline disassembly identifies
 the operand and instruction-end offsets; runtime checks every unmasked byte,
 function extent, signed target bounds and expected read/write/execute section
 permissions. Reference IDs preserve shared-target relationships across the
-interface. Internal branches and field/immediate operands remain exact. This
+interface. Internal branches, fields and non-diagnostic immediates remain exact. This
 permits relinking an established body, not arbitrary compiler-generated code or
 proof of every referenced function's behavior. Accessor/lookup normalization is
 unchanged; SHA256 remains useful for source provenance and exact test oracles.
@@ -299,6 +299,26 @@ absence of a version resource must not veto otherwise valid mode recognition.
 An offline match is not proof that native transfer works on that installation.
 The catalog's scoped live evidence covers native operations on the installed
 baseline; it does not substitute for live acceptance of this recognition change.
+
+### Diagnostic source lines in family 1
+
+The four reviewed action bodies (slots 4, 5, 9 and 10) pass 2, 3, 3 and 8
+source lines respectively to diagnostics for `explorerframep.cpp`. The generator
+lists the exact immediate offsets by slot and reviewed body extent. These are
+`mov edx, imm32` operands, including two paths sharing the same diagnostic call
+in slot 10. Require positive, strictly increasing lines in interface order;
+insertions and deletions need not shift all sites equally. Do not infer line
+sites from a numeric range or opcode at runtime. Keep the enclosing instructions,
+source-file and call references, shared targets and all other bytes checked.
+
+The installed System32 image `10.0.26100.10248` (SHA256
+`8df139c05c2ba17ec093c2d66f60fd736599a61d05a19261e8e471f3f66ff40e`)
+shifts all 16 lines by 25 relative to the 9818 template after address
+normalization. Both 9974 and 10248 pass offline recognition in Debug and
+Release. The diagnostic-line checks passed with 53 available positive and
+13 negative images in both configurations; the replaced 9549 baseline was
+not available for this check. Neither installed image is an additional oracle
+or live transfer evidence.
 
 ## Accessor rule 1
 
@@ -429,9 +449,10 @@ compact accessors and missing-interface images must remain unsupported.
 Python 3 and the existing MSVC `dumpbin` tool, not a product dependency. Supply
 `--research PATH` for the retained inventories and `--dumpbin PATH`. It verifies
 each reference SHA256 and exact typed-entry oracle before disassembling temporary
-image copies without adjacent PDBs or symbol paths. Only decoded external rel32
+image copies without adjacent PDBs or symbol paths. Decoded external rel32
 branches and RIP-relative operands with verified target permissions are variable;
-all other bytes remain in the generated template. Reference IDs are local to a
+family 1 additionally marks the reviewed diagnostic lines above. All other
+bytes remain exact. Reference IDs are local to a
 complete variant, not fixed RVAs. Family checks remain hand-reviewed source.
 
 Generate only from the 54 registered exact references, then use `--check` to
@@ -468,7 +489,7 @@ Classify the change before editing a recognizer:
 | Observed change | Required treatment |
 | --- | --- |
 | Identity/version or table addresses change; all reviewed code contracts still match | Add reference evidence and tests only; do not add runtime version/RVA cases. |
-| External call/RIP-relative displacements change; unmasked bytes, target sections and shared references match | Reuse the normalized template. Do not add a per-version hash or ignore non-address operands. |
+| External call/RIP-relative displacements change; unmasked bytes, target sections and shared references match | Reuse the normalized template. Do not add a per-version hash or ignore unreviewed operands. |
 | Object fields move inside a recognized accessor shape | Derive and validate the new fields from that code; never copy a nearby version's offsets. |
 | Non-address bytes of a complete typed-entry body change while signatures, ownership and storage remain established | Review a new complete-entry variant under the existing family. Do not weaken opcode/field/extent checks. |
 | The accessor/lookup code shape, output layout, record stride or ownership changes | Establish a separate reviewed family/contract, or leave it unsupported. |

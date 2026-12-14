@@ -107,11 +107,15 @@ void CheckEntryRelinking(const std::vector<unsigned char>& original,
             for (unsigned slot = 0; slot < 13 && match; ++slot) {
                 if (slot == 8) continue;
                 const auto& p = candidate.entries[slot];
+                if (abi.methods[slot] > original.size() || p.length > original.size() - abi.methods[slot]) {
+                    match = false;
+                    break;
+                }
                 for (unsigned i = 0; i < p.length && match; ++i) {
-                    bool address = false;
+                    bool variable = false;
                     for (std::size_t r = 0; r < p.count; ++r)
-                        address |= i >= p.references[r].operand && i < p.references[r].operand + 4u;
-                    if (!address && original[abi.methods[slot] + i] != p.bytes[i]) match = false;
+                        variable |= i >= p.references[r].operand && i < p.references[r].operand + 4u;
+                    if (!variable && original[abi.methods[slot] + i] != p.bytes[i]) match = false;
                 }
             }
             if (match) variant = &candidate;
@@ -123,6 +127,36 @@ void CheckEntryRelinking(const std::vector<unsigned char>& original,
     const auto& ref = entry.references[0];
     const auto target = abi.methods[0] + ref.end + Read<std::int32_t>(original.data() + abi.methods[0] + ref.operand);
     auto image = original;
+    if (abi.accessor_rule == 1) {
+        unsigned lines = 0;
+        for (unsigned slot : {4u, 5u, 9u, 10u}) {
+            const auto& pattern = variant->entries[slot];
+            for (std::size_t i = 0; i < pattern.count; ++i) {
+                const auto& field = pattern.references[i];
+                if (!field.source_line) continue;
+                auto site = image.data() + abi.methods[slot] + field.operand;
+                Write<DWORD>(site, 5000 + (++lines * 7));
+            }
+        }
+        Check(lines == 16 && quickky::RecognizeNativeAbi(image.data(), image.size(), 0, selected, layout) &&
+            selected.actions_table == abi.actions_table, "nonuniform diagnostic renumbering preserves binding");
+        const auto first = abi.methods[4] + 0x2f6;
+        for (DWORD invalid : {0ul, 5014ul, 0xfffffffful}) {
+            Write<DWORD>(image.data() + first, invalid);
+            Check(!quickky::RecognizeNativeAbi(image.data(), image.size(), 0, selected, layout),
+                "reject zero, repeated or negative diagnostic lines");
+        }
+        image = original;
+        image[first - 1] ^= 1;
+        Check(!quickky::RecognizeNativeAbi(image.data(), image.size(), 0, selected, layout),
+            "diagnostic instruction opcode remains exact");
+        image = original;
+        const auto size_operand = variant->entries[5].length == 0x4c5 ? 0x43b : 0x44e;
+        image[abi.methods[5] + size_operand] ^= 1;
+        Check(!quickky::RecognizeNativeAbi(image.data(), image.size(), 0, selected, layout),
+            "unrelated mov edx immediate remains exact");
+        image = original;
+    }
     Write<std::int32_t>(image.data() + abi.methods[0] + ref.operand,
         -static_cast<std::int32_t>(abi.methods[0] + ref.end));
     Check(!quickky::RecognizeNativeAbi(image.data(), image.size(), 0, selected, layout) && !layout.actions,
@@ -194,7 +228,7 @@ void CheckEntryRelinking(const std::vector<unsigned char>& original,
         const auto& p = variant->entries[slot];
         for (std::size_t i = 0; i < p.count && !data_checked; ++i) {
             const auto& data = p.references[i];
-            if (data.permissions & IMAGE_SCN_MEM_EXECUTE) continue;
+            if (data.source_line || (data.permissions & IMAGE_SCN_MEM_EXECUTE)) continue;
             image = original;
             Write<std::int32_t>(image.data() + abi.methods[slot] + data.operand,
                 static_cast<std::int32_t>(abi.methods[8] - abi.methods[slot] - data.end));
@@ -217,7 +251,11 @@ void CheckModeRecognition(const std::vector<unsigned char>& original,
             "excluded or missing-interface reference fails closed under mode recognition");
         return;
     }
-    if (!oracle) return; // No claim that the local machine is a reviewed fixture.
+    if (!oracle) {
+        // An updated host can match a reviewed family without a versioned fixture.
+        if (recognized && selected.accessor_rule == 1) CheckEntryRelinking(original, selected);
+        return;
+    }
     Check(recognized, "recognize reference code without fixture identity, version or locators as input");
     if (!recognized) return;
     std::cout << "Mode recognition exercised: rule " << selected.accessor_rule << '\n';
@@ -238,9 +276,9 @@ void CheckModeRecognition(const std::vector<unsigned char>& original,
     Check(quickky::RecognizeNativeAbi(image.data(), image.size(), 0, selected, layout) &&
         InlineIsEqualGUID(selected.image.pdb, identity.pdb) && selected.image.age == identity.age,
         "mode recognition ignores unknown identity and missing version resource");
+    if (abi.accessor_rule == 1) CheckEntryRelinking(original, abi);
     // Exhaustive mutation cases run once, not once per identical method family.
     if (!InlineIsEqualGUID(abi.image.pdb, BaselineAbi().image.pdb)) return;
-    CheckEntryRelinking(original, abi);
     for (unsigned slot = 0; slot < 13; ++slot) {
         image = original;
         image[abi.methods[slot]] ^= 1;
@@ -870,7 +908,7 @@ int wmain(int argc, wchar_t** argv)
         quickky::NativeAbiLayout layout;
         Check(quickky::RecognizeNativeAbi(image.data(), image.size(), 0, recognized, layout),
             "recognize byte-buffer and file mapping consistently");
-        CheckEntryRelinking(image, recognized);
+        if (recognized.accessor_rule != 1) CheckEntryRelinking(image, recognized);
     }
     Check(GetModuleHandleW(L"ExplorerFrame.dll") == previous_module,
         "image-resource diagnostic does not register a resolvable executable DLL");
